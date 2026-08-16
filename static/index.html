@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NEXUS · Operator View</title>
+  <link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+
+  <!-- Top Navigation Bar -->
+  <div class="topbar">
+    <div class="brand"><span class="mark">◆</span> NEXUS <span style="color:var(--muted); font-weight:500;">operator</span></div>
+    <nav class="nav">
+      <a href="#queue">Queue</a>
+      <a href="#workers">Workers</a>
+      <a href="#jobs">Jobs</a>
+      <a href="#timeline">Timeline</a>
+      <a href="#controls">Break it</a>
+    </nav>
+    <div class="release-tag">release <b id="val-release">—</b></div>
+  </div>
+
+  <!-- Real-time Status Banner -->
+  <div class="banner ok" id="banner">
+    <div class="dot"></div>
+    <div class="banner-body">
+      <div class="banner-headline" id="banner-headline">Checking system state…</div>
+      <div class="banner-sub" id="banner-sub"></div>
+    </div>
+    <div class="banner-since" id="banner-since"></div>
+  </div>
+
+  <main>
+    <!-- 1. Queue Section -->
+    <section id="queue">
+      <div class="section-head">
+        <div><div class="eyebrow">Queue</div><div class="section-title">Work moving through the platform</div></div>
+        <div class="section-note">Updates every second</div>
+      </div>
+      <div class="panel strip">
+        <div class="strip-item"><div class="strip-label">Accepted</div><div class="strip-value" id="val-total">–</div></div>
+        <div class="strip-item"><div class="strip-label">Waiting</div><div class="strip-value pending" id="val-pending">–</div></div>
+        <div class="strip-item"><div class="strip-label">In progress</div><div class="strip-value processing" id="val-processing">–</div></div>
+        <div class="strip-item"><div class="strip-label">Done</div><div class="strip-value completed" id="val-completed">–</div></div>
+        <div class="strip-item"><div class="strip-label">Failed / DLQ</div><div class="strip-value failed" id="val-failed">–</div></div>
+      </div>
+    </section>
+
+    <!-- 2. Workers Section -->
+    <section id="workers">
+      <div class="section-head">
+        <div><div class="eyebrow">Workers</div><div class="section-title">What's running, restarting, or taken out of service</div></div>
+      </div>
+      <div id="worker-area"></div>
+    </section>
+
+    <!-- 3. Jobs Section -->
+    <section id="jobs">
+      <div class="section-head">
+        <div><div class="eyebrow">Jobs</div><div class="section-title">Most recent work items</div></div>
+      </div>
+      <div class="panel table-scroll" id="job-area"></div>
+    </section>
+
+    <!-- 4. Timeline Section -->
+    <section id="timeline">
+      <div class="section-head">
+        <div><div class="eyebrow">Timeline</div><div class="section-title">What happened, in order — for root-cause first</div></div>
+      </div>
+      <div class="panel timeline" id="event-area"></div>
+    </section>
+
+    <!-- 5. Chaos & Actions Section -->
+    <section id="controls">
+      <div class="section-head">
+        <div><div class="eyebrow">Break it on purpose</div><div class="section-title">Trigger the failures this platform claims to handle</div></div>
+      </div>
+      <div class="control-groups">
+        <div class="panel control-group">
+          <h3>Send work</h3>
+          <p>Push a normal job into the queue and watch it move through.</p>
+          <div class="control-row">
+            <button class="btn" onclick="sendJob('PROCESS_INVOICE')">Process invoice</button>
+            <button class="btn" onclick="sendJob('SEND_NOTIFICATION')">Send notification</button>
+            <button class="btn" onclick="sendJob('GENERATE_REPORT')">Generate report (slow)</button>
+            <button class="btn" onclick="sendJob('PURGE_LOGS')">Purge logs</button>
+          </div>
+        </div>
+
+        <div class="panel control-group">
+          <h3>Duplicate &amp; poison work</h3>
+          <p>Same job id sent twice, and a job crafted to fail every time.</p>
+          <div class="control-row">
+            <button class="btn btn-warn" onclick="sendDuplicate()">Send duplicate job <span class="req-tag">R-03</span></button>
+            <button class="btn btn-crit" onclick="sendPoisonPill()">Send poison pill</button>
+          </div>
+        </div>
+
+        <div class="panel control-group">
+          <h3>Worker failure</h3>
+          <p>Crash a worker and watch the restart budget respond.</p>
+          <div class="control-row">
+            <button class="btn btn-crit" onclick="triggerCrash('worker-invoice-1')">Crash a worker <span class="req-tag">R-04</span></button>
+          </div>
+        </div>
+
+        <div class="panel control-group">
+          <h3>Releases</h3>
+          <p>Ship a flawed version, then take it back in one action.</p>
+          <div class="control-row">
+            <button class="btn btn-warn" onclick="deployBadRelease()">Deploy flawed release <span class="req-tag">R-06</span></button>
+            <button class="btn btn-crit" onclick="triggerRollback()">Roll back now <span class="req-tag">R-06</span></button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>NEXUS operator view · refreshes automatically, nothing to reload</footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
