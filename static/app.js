@@ -1,7 +1,6 @@
 let firstBadSeenAt = null;
 let sinceClearAt = Date.now();
 
-// Fix: Converts ISO strings cleanly so it doesn't show NaNh
 function timeAgo(ts) {
   if (!ts) return 'never';
   const parsed = typeof ts === 'number' ? ts : Date.parse(ts.endsWith('Z') ? ts : ts + 'Z');

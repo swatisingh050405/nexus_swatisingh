@@ -1,231 +1,12 @@
 import json
 import os
-import sqlite3
-import threading
-import time
-from contextlib import contextmanager
-from datetime import datetime
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
-DB_PATH = os.path.join("data", "nexus.db")
-os.makedirs("data", exist_ok=True)
-os.makedirs(os.path.join("data", "files"), exist_ok=True)
+from database import get_db, log_event, utc_now_str
+from workers import start_worker_pool
 
 
-# ---------------------------------------------------------
-# 1. DATABASE & PERSISTENCE (WAL Mode) (R-01, R-02, R-04)
-# ---------------------------------------------------------
-@contextmanager
-def get_db():
-    conn = sqlite3.connect(DB_PATH, timeout=10.0)
-    conn.row_factory = sqlite3.Row
-    try:
-        yield conn
-    finally:
-        conn.close()
-
-
-def init_db():
-    with get_db() as conn:
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA busy_timeout=5000;")
-        
-        # Jobs State Store (R-01: Durability, R-03: Dedup, R-04: Bounded retries)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS jobs (
-                id TEXT PRIMARY KEY,
-                type TEXT NOT NULL,
-                payload TEXT NOT NULL,
-                status TEXT NOT NULL,
-                attempts INTEGER DEFAULT 0,
-                max_attempts INTEGER DEFAULT 3,
-                worker_id TEXT,
-                result_summary TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-        """)
-        
-        # Worker Registry & Crash Limiter (R-04: Bounded restarts)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS workers (
-                id TEXT PRIMARY KEY,
-                type TEXT NOT NULL,
-                status TEXT NOT NULL,
-                crash_count INTEGER DEFAULT 0,
-                max_crashes INTEGER DEFAULT 3,
-                last_seen TEXT NOT NULL
-            );
-        """)
-        
-        # Unified Event Timeline (R-05, R-07)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                event_type TEXT NOT NULL,
-                message TEXT NOT NULL,
-                timestamp TEXT NOT NULL
-            );
-        """)
-
-        # Releases & Rollback Registry (R-06)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS releases (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                version TEXT NOT NULL,
-                status TEXT NOT NULL,
-                description TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-        """)
-        
-        existing = conn.execute("SELECT id FROM releases WHERE status = 'ACTIVE'").fetchone()
-        if not existing:
-            conn.execute(
-                "INSERT INTO releases (version, status, description, created_at) VALUES ('v1.0.0', 'ACTIVE', 'Base Stable Release', ?)",
-                (datetime.utcnow().isoformat(),)
-            )
-        conn.commit()
-
-
-init_db()
-
-
-def log_event(event_type: str, message: str):
-    with get_db() as conn:
-        conn.execute(
-            "INSERT INTO events (event_type, message, timestamp) VALUES (?, ?, ?)",
-            (event_type, message, datetime.utcnow().isoformat())
-        )
-        conn.commit()
-
-
-# ---------------------------------------------------------
-# 2. TASK EXECUTION ENGINE (5 Stand-in Job Types)
-# ---------------------------------------------------------
-def process_task_logic(job_type: str, payload: dict) -> str:
-    if job_type == "PROCESS_INVOICE":
-        order_id = payload.get("order_id", "ORD-DEFAULT")
-        amount = payload.get("amount", 2500)
-        tax = round(amount * 0.18, 2)
-        total = round(amount + tax, 2)
-        out_file = os.path.join("data", "files", f"invoice_{order_id}.json")
-        with open(out_file, "w", encoding="utf-8") as f:
-            json.dump({"order_id": order_id, "amount": amount, "tax": tax, "total": total, "status": "PAID"}, f)
-        return f"Invoice generated at {out_file} (Total: ${total})"
-
-    elif job_type == "SEND_NOTIFICATION":
-        user_id = payload.get("user_id", "U-101")
-        channel = payload.get("channel", "EMAIL")
-        out_file = os.path.join("data", "files", f"notify_{user_id}.txt")
-        with open(out_file, "a", encoding="utf-8") as f:
-            f.write(f"[{datetime.utcnow().isoformat()}] Dispatched {channel} to {user_id}\n")
-        return f"Dispatched {channel} notification to {user_id}"
-
-    elif job_type == "GENERATE_REPORT":
-        rep_id = payload.get("report_id", "REP-1")
-        delay = payload.get("delay", 2)
-        time.sleep(delay)
-        out_file = os.path.join("data", "files", f"report_{rep_id}.txt")
-        with open(out_file, "w", encoding="utf-8") as f:
-            f.write(f"=== AUDIT REPORT {rep_id} ===\nProcessed at: {datetime.utcnow().isoformat()}\n")
-        return f"Audit report {rep_id} completed ({delay}s latency)"
-
-    elif job_type == "SYNC_INVENTORY":
-        sku = payload.get("sku", "ITEM-01")
-        qty = payload.get("qty", 10)
-        if qty < 0:
-            raise ValueError(f"Poison pill: Negative inventory {qty} for SKU {sku}")
-        return f"Inventory synchronized: {sku} (+{qty} units)"
-
-    elif job_type == "PURGE_LOGS":
-        days = payload.get("retention_days", 7)
-        return f"Purged temporary audit logs older than {days} days"
-
-    else:
-        raise ValueError(f"Unknown task type: {job_type}")
-
-
-# ---------------------------------------------------------
-# 3. BACKGROUND EMBEDDED WORKER THREADS (1-Command Startup)
-# ---------------------------------------------------------
-def background_worker_loop(worker_id: str, worker_type: str):
-    while True:
-        try:
-            now = datetime.utcnow().isoformat()
-            with get_db() as conn:
-                w = conn.execute("SELECT status FROM workers WHERE id = ?", (worker_id,)).fetchone()
-                if w and w["status"] == "DISABLED":
-                    time.sleep(2)
-                    continue
-
-                conn.execute("""
-                    INSERT INTO workers (id, type, status, crash_count, max_crashes, last_seen)
-                    VALUES (?, ?, 'RUNNING', 0, 3, ?)
-                    ON CONFLICT(id) DO UPDATE SET 
-                        last_seen = ?, 
-                        status = CASE WHEN status != 'DISABLED' THEN 'RUNNING' ELSE status END
-                """, (worker_id, worker_type, now, now))
-
-                job = conn.execute("""
-                    SELECT * FROM jobs 
-                    WHERE status = 'PENDING' AND (type = ? OR ? = 'ALL')
-                    ORDER BY created_at ASC LIMIT 1
-                """, (worker_type, worker_type)).fetchone()
-
-                if not job:
-                    conn.commit()
-                    time.sleep(1.0)
-                    continue
-
-                new_attempts = job["attempts"] + 1
-                conn.execute("""
-                    UPDATE jobs 
-                    SET status = 'PROCESSING', worker_id = ?, attempts = ?, updated_at = ? 
-                    WHERE id = ?
-                """, (worker_id, new_attempts, now, job["id"]))
-                conn.commit()
-
-            log_event("JOB_LEASED", f"Job '{job['id']}' leased to {worker_id} (Attempt #{new_attempts})")
-
-            # Execute Work
-            try:
-                summary = process_task_logic(job["type"], json.loads(job["payload"]))
-                with get_db() as conn:
-                    conn.execute("UPDATE jobs SET status = 'COMPLETED', result_summary = ?, updated_at = ? WHERE id = ?", (summary, datetime.utcnow().isoformat(), job["id"]))
-                    conn.commit()
-                log_event("JOB_COMPLETED", f"Job '{job['id']}' finished: {summary}")
-            except Exception as err:
-                with get_db() as conn:
-                    if new_attempts >= job["max_attempts"]:
-                        conn.execute("UPDATE jobs SET status = 'FAILED', result_summary = ?, updated_at = ? WHERE id = ?", (f"DLQ: {str(err)}", datetime.utcnow().isoformat(), job["id"]))
-                        log_event("JOB_DEAD_LETTER", f"Job '{job['id']}' hit max attempts ({new_attempts}/3). Moved to FAILED: {str(err)}")
-                    else:
-                        conn.execute("UPDATE jobs SET status = 'PENDING', result_summary = ?, updated_at = ? WHERE id = ?", (f"Retry #{new_attempts}: {str(err)}", datetime.utcnow().isoformat(), job["id"]))
-                        log_event("RETRY_SCHEDULED", f"Job '{job['id']}' error on {worker_id}. Rescheduled to PENDING.")
-                    conn.commit()
-
-        except Exception:
-            time.sleep(2)
-
-
-def start_all_embedded_workers():
-    workers = [
-        ("worker-invoice-1", "PROCESS_INVOICE"),
-        ("worker-notify-1", "SEND_NOTIFICATION"),
-        ("worker-report-1", "GENERATE_REPORT"),
-        ("worker-inventory-1", "SYNC_INVENTORY"),
-        ("worker-general-1", "ALL"),
-    ]
-    for w_id, w_type in workers:
-        t = threading.Thread(target=background_worker_loop, args=(w_id, w_type), daemon=True)
-        t.start()
-
-
-# ---------------------------------------------------------
-# 4. HTTP REQUEST HANDLER (Static Files, APIs, Chaos Controls)
-# ---------------------------------------------------------
 class NexusHandler(BaseHTTPRequestHandler):
     def _send_json(self, data, status=200):
         body = json.dumps(data).encode("utf-8")
@@ -256,7 +37,6 @@ class NexusHandler(BaseHTTPRequestHandler):
             else:
                 self._send_json({"error": "static/index.html not found"}, 404)
 
-        # Cross-platform static asset routing (.css, .js)
         elif path.startswith("/static/"):
             clean_path = path.lstrip("/").replace("/", os.sep)
             if os.path.exists(clean_path):
@@ -322,7 +102,7 @@ class NexusHandler(BaseHTTPRequestHandler):
         except Exception:
             pass
 
-        now = datetime.utcnow().isoformat()
+        now = utc_now_str()
 
         if path == "/jobs":
             job_id = body_json.get("id")
@@ -336,8 +116,8 @@ class NexusHandler(BaseHTTPRequestHandler):
                     return self._send_json({"status": "DUPLICATE_REJECTED", "job_id": job_id, "current_status": existing["status"]})
 
                 conn.execute("""
-                    INSERT INTO jobs (id, type, payload, status, attempts, max_attempts, created_at, updated_at)
-                    VALUES (?, ?, ?, 'PENDING', 0, 3, ?, ?)
+                    INSERT INTO jobs (id, type, payload, status, attempts, max_attempts, lease_token, created_at, updated_at)
+                    VALUES (?, ?, ?, 'PENDING', 0, 3, 0, ?, ?)
                 """, (job_id, job_type, json.dumps(payload), now, now))
                 conn.commit()
 
@@ -358,7 +138,11 @@ class NexusHandler(BaseHTTPRequestHandler):
                     ON CONFLICT(id) DO UPDATE SET crash_count = ?, status = ?, last_seen = ?
                 """, (worker_id, new_status, crashes, max_c, now, crashes, new_status, now))
 
-                conn.execute("UPDATE jobs SET status = 'PENDING' WHERE worker_id = ? AND status = 'PROCESSING'", (worker_id,))
+                conn.execute("""
+                    UPDATE jobs 
+                    SET status = 'PENDING', worker_id = NULL, lease_expires_at = NULL, lease_token = lease_token + 1
+                    WHERE worker_id = ? AND status = 'PROCESSING'
+                """, (worker_id,))
                 conn.commit()
 
             if new_status == "DISABLED":
@@ -398,13 +182,10 @@ class NexusHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Endpoint not found"}, 404)
 
 
-# ---------------------------------------------------------
-# 5. SERVER RUNNER
-# ---------------------------------------------------------
 if __name__ == "__main__":
-    start_all_embedded_workers()
-    print("[*] All 5 Background Workers started successfully.")
-    print("[*] NEXUS Platform running at: http://127.0.0.1:8000/")
+    start_worker_pool()
+    print("[*] NEXUS Platform initialized with 5 Workers and Automatic Reaper.")
+    print("[*] Dashboard available locally at: http://127.0.0.1:8000/")
     
     server = HTTPServer(("127.0.0.1", 8000), NexusHandler)
     try:

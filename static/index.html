@@ -4,11 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>NEXUS · Operator View</title>
-  <link rel="stylesheet" href="static/style.css">
+  <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 
-  <!-- Top Navigation Bar -->
   <div class="topbar">
     <div class="brand"><span class="mark">◆</span> NEXUS <span style="color:var(--muted); font-weight:500;">operator</span></div>
     <nav class="nav">
@@ -21,7 +20,6 @@
     <div class="release-tag">release <b id="val-release">—</b></div>
   </div>
 
-  <!-- Real-time Status Banner -->
   <div class="banner ok" id="banner">
     <div class="dot"></div>
     <div class="banner-body">
@@ -32,7 +30,6 @@
   </div>
 
   <main>
-    <!-- 1. Queue Section -->
     <section id="queue">
       <div class="section-head">
         <div><div class="eyebrow">Queue</div><div class="section-title">Work moving through the platform</div></div>
@@ -47,7 +44,6 @@
       </div>
     </section>
 
-    <!-- 2. Workers Section -->
     <section id="workers">
       <div class="section-head">
         <div><div class="eyebrow">Workers</div><div class="section-title">What's running, restarting, or taken out of service</div></div>
@@ -55,7 +51,6 @@
       <div id="worker-area"></div>
     </section>
 
-    <!-- 3. Jobs Section -->
     <section id="jobs">
       <div class="section-head">
         <div><div class="eyebrow">Jobs</div><div class="section-title">Most recent work items</div></div>
@@ -63,7 +58,6 @@
       <div class="panel table-scroll" id="job-area"></div>
     </section>
 
-    <!-- 4. Timeline Section -->
     <section id="timeline">
       <div class="section-head">
         <div><div class="eyebrow">Timeline</div><div class="section-title">What happened, in order — for root-cause first</div></div>
@@ -71,7 +65,6 @@
       <div class="panel timeline" id="event-area"></div>
     </section>
 
-    <!-- 5. Chaos & Actions Section -->
     <section id="controls">
       <div class="section-head">
         <div><div class="eyebrow">Break it on purpose</div><div class="section-title">Trigger the failures this platform claims to handle</div></div>
