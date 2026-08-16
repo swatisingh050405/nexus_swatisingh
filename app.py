@@ -1,5 +1,6 @@
 import json
 import os
+import random
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -66,12 +67,16 @@ class NexusHandler(BaseHTTPRequestHandler):
                     FROM jobs
                 """).fetchone()
 
-                active_rel = conn.execute("SELECT version FROM releases WHERE status = 'ACTIVE' ORDER BY id DESC LIMIT 1").fetchone()
+                active_rel = conn.execute("SELECT version, created_at FROM releases WHERE status = 'ACTIVE' ORDER BY id DESC LIMIT 1").fetchone()
                 active_version = active_rel["version"] if active_rel else "v1.0.0"
 
                 workers = conn.execute("SELECT * FROM workers ORDER BY id ASC").fetchall()
-                jobs = conn.execute("SELECT * FROM jobs ORDER BY updated_at DESC LIMIT 10").fetchall()
-                events = conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT 15").fetchall()
+                jobs = conn.execute("SELECT * FROM jobs ORDER BY updated_at DESC LIMIT 12").fetchall()
+                events = conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT 20").fetchall()
+                cached_facts = conn.execute("SELECT * FROM cached_facts").fetchall()
+                consistency = conn.execute("SELECT * FROM consistency_audits").fetchall()
+                dependencies = conn.execute("SELECT * FROM dependencies").fetchall()
+                config = conn.execute("SELECT * FROM platform_config").fetchall()
 
             self._send_json({
                 "counts": {
@@ -82,9 +87,42 @@ class NexusHandler(BaseHTTPRequestHandler):
                     "failed": counts["failed"] or 0,
                 },
                 "active_version": active_version,
+                "release_created_at": active_rel["created_at"] if active_rel else utc_now_str(),
                 "workers": [dict(w) for w in workers],
                 "jobs": [dict(j) for j in jobs],
-                "events": [dict(e) for e in events]
+                "events": [dict(e) for e in events],
+                "cached_facts": [dict(c) for c in cached_facts],
+                "consistency": [dict(ca) for ca in consistency],
+                "dependencies": [dict(d) for d in dependencies],
+                "config": {cfg["key"]: cfg["value"] for cfg in config}
+            })
+
+        elif path == "/api/introspect":
+            with get_db() as conn:
+                active_rel = conn.execute("SELECT * FROM releases WHERE status = 'ACTIVE' ORDER BY id DESC LIMIT 1").fetchone()
+                workers = conn.execute("SELECT * FROM workers").fetchall()
+                cached = conn.execute("SELECT * FROM cached_facts").fetchall()
+                deps = conn.execute("SELECT * FROM dependencies").fetchall()
+                cfg = conn.execute("SELECT * FROM platform_config").fetchall()
+
+            self._send_json({
+                "platform": "NEXUS Core Engine",
+                "beliefs": {
+                    "active_release": dict(active_rel) if active_rel else None,
+                    "worker_fleet_healthy": all(w["status"] != "DISABLED" for w in workers),
+                    "cache_integrity": all(c["is_stale"] == 0 for c in cached),
+                    "dependencies_online": all(d["status"] == "ONLINE" for d in deps),
+                },
+                "limits": {
+                    "max_worker_crashes": 3,
+                    "max_job_attempts": 3,
+                    "lease_duration_sec": 5,
+                    "heartbeat_timeout_sec": 8,
+                    "drain_rate_limit_jobs_per_sec": next((c["value"] for c in cfg if c["key"] == "drain_rate_limit"), "5"),
+                },
+                "cached_facts_metadata": [dict(c) for c in cached],
+                "dependencies_status": [dict(d) for d in deps],
+                "timestamp": utc_now_str()
             })
         else:
             self._send_json({"error": "Not Found"}, 404)
@@ -112,17 +150,46 @@ class NexusHandler(BaseHTTPRequestHandler):
             with get_db() as conn:
                 existing = conn.execute("SELECT status FROM jobs WHERE id = ?", (job_id,)).fetchone()
                 if existing:
-                    log_event("DUPLICATE_REJECTED", f"Job '{job_id}' duplicate rejected. Status: {existing['status']}")
+                    log_event(
+                        "DUPLICATE_REJECTED",
+                        f"Job '{job_id}' duplicate rejected. Status: {existing['status']}",
+                        rationale="R-03: Doing it twice is harmless. Ingestion deduplication via idempotency key.",
+                        subject=job_id
+                    )
                     return self._send_json({"status": "DUPLICATE_REJECTED", "job_id": job_id, "current_status": existing["status"]})
 
                 conn.execute("""
                     INSERT INTO jobs (id, type, payload, status, attempts, max_attempts, lease_token, created_at, updated_at)
                     VALUES (?, ?, ?, 'PENDING', 0, 3, 0, ?, ?)
                 """, (job_id, job_type, json.dumps(payload), now, now))
-                conn.commit()
 
-            log_event("JOB_ACCEPTED", f"Job '{job_id}' ({job_type}) accepted into queue.")
+            log_event(
+                "JOB_ACCEPTED",
+                f"Job '{job_id}' ({job_type}) accepted into queue.",
+                rationale="R-01: Accepted work is committed to disk before HTTP response.",
+                subject=job_id
+            )
             self._send_json({"status": "ACCEPTED", "job_id": job_id})
+
+        elif path == "/jobs/flood":
+            count = body_json.get("count", 25)
+            types = ["PROCESS_INVOICE", "SEND_NOTIFICATION", "GENERATE_REPORT", "PURGE_LOGS"]
+            with get_db() as conn:
+                for i in range(count):
+                    j_id = f"flood-job-{random.randint(10000, 99999)}"
+                    j_type = random.choice(types)
+                    conn.execute("""
+                        INSERT INTO jobs (id, type, payload, status, attempts, max_attempts, lease_token, created_at, updated_at)
+                        VALUES (?, ?, '{}', 'PENDING', 0, 3, 0, ?, ?)
+                    """, (j_id, j_type, now, now))
+
+            log_event(
+                "BACKLOG_FLOODED",
+                f"Injected {count} background jobs to demonstrate rate-limited backpressure queue draining.",
+                rationale="R-11: Clearing backlog is speed-limited so recovering cannot damage healthy components.",
+                subject="queue"
+            )
+            self._send_json({"status": "FLOODED", "count": count})
 
         elif path == "/workers/report-crash":
             worker_id = params.get("worker_id", ["worker-invoice-1"])[0]
@@ -143,14 +210,36 @@ class NexusHandler(BaseHTTPRequestHandler):
                     SET status = 'PENDING', worker_id = NULL, lease_expires_at = NULL, lease_token = lease_token + 1
                     WHERE worker_id = ? AND status = 'PROCESSING'
                 """, (worker_id,))
-                conn.commit()
 
             if new_status == "DISABLED":
-                log_event("WORKER_DISABLED", f"CRITICAL: Worker {worker_id} crashed {crashes}/{max_c} times. DISABLED.")
+                log_event(
+                    "WORKER_DISABLED",
+                    f"CRITICAL: Worker '{worker_id}' crashed {crashes}/{max_c} times. DISABLED.",
+                    rationale="R-04: Restart budget exhausted. Worker taken out of service to prevent endless crash loops.",
+                    subject=worker_id
+                )
             else:
-                log_event("WORKER_CRASHED", f"WARNING: Worker {worker_id} crashed ({crashes}/{max_c}). Work reclaimed.")
+                log_event(
+                    "WORKER_CRASHED",
+                    f"WARNING: Worker '{worker_id}' crashed ({crashes}/{max_c}). Processing work reclaimed.",
+                    rationale="R-04: Worker crash detected, work returned to PENDING.",
+                    subject=worker_id
+                )
 
-            self._send_json({"worker_id": worker_id, "status": new_status})
+            self._send_json({"worker_id": worker_id, "status": new_status, "crash_count": crashes})
+
+        elif path == "/workers/reset":
+            worker_id = body_json.get("worker_id", "worker-invoice-1")
+            with get_db() as conn:
+                conn.execute("UPDATE workers SET crash_count = 0, status = 'RUNNING', last_seen = ? WHERE id = ?", (now, worker_id))
+
+            log_event(
+                "WORKER_RESET",
+                f"Operator reset worker '{worker_id}' budget -> RUNNING.",
+                rationale="R-04 & R-14: Operator restored worker after resolving underlying issue.",
+                subject=worker_id
+            )
+            self._send_json({"status": "RESET", "worker_id": worker_id})
 
         elif path == "/releases/deploy":
             version = body_json.get("version", "v2.0.0")
@@ -158,9 +247,13 @@ class NexusHandler(BaseHTTPRequestHandler):
             with get_db() as conn:
                 conn.execute("UPDATE releases SET status = 'INACTIVE' WHERE status = 'ACTIVE'")
                 conn.execute("INSERT INTO releases (version, status, description, created_at) VALUES (?, 'ACTIVE', ?, ?)", (version, desc, now))
-                conn.commit()
 
-            log_event("RELEASE_DEPLOYED", f"Pushed release {version}: {desc}")
+            log_event(
+                "RELEASE_DEPLOYED",
+                f"Pushed release {version}: {desc}",
+                rationale="R-06 & R-07: Pushed new release version. Watch period initiated.",
+                subject=version
+            )
             self._send_json({"status": "DEPLOYED", "version": version})
 
         elif path == "/releases/rollback":
@@ -173,10 +266,55 @@ class NexusHandler(BaseHTTPRequestHandler):
 
                 conn.execute("UPDATE releases SET status = 'ROLLED_BACK' WHERE id = ?", (active["id"],))
                 conn.execute("UPDATE releases SET status = 'ACTIVE' WHERE id = ?", (previous["id"],))
-                conn.commit()
 
-            log_event("RELEASE_ROLLBACK", f"1-Action Rollback: Reverted from {active['version']} to {previous['version']}")
+            log_event(
+                "RELEASE_ROLLBACK",
+                f"1-Action Rollback: Reverted from {active['version']} to {previous['version']}",
+                rationale="R-06: Release taken back in one action without human rebuilding old state by hand.",
+                subject=previous["version"]
+            )
             self._send_json({"status": "ROLLED_BACK", "active_version": previous["version"]})
+
+        elif path == "/cache/drift":
+            delta = body_json.get("delta", 200)
+            with get_db() as conn:
+                conn.execute("UPDATE cached_facts SET value = CAST(CAST(value AS INTEGER) + ? AS TEXT), created_at = ? WHERE key = 'inventory_stock_count'", (delta, now))
+
+            log_event(
+                "CHAOS_CACHE_DRIFT",
+                f"Chaos Trigger: Injected +{delta} units into inventory cache without updating primary DB.",
+                rationale="R-08: Simulates double-apply cache drift from uncoordinated updates.",
+                subject="inventory_stock_count"
+            )
+            self._send_json({"status": "DRIFT_INJECTED", "delta": delta})
+
+        elif path == "/dependencies/toggle":
+            dep_name = body_json.get("name", "inventory_db")
+            with get_db() as conn:
+                current = conn.execute("SELECT status FROM dependencies WHERE name = ?", (dep_name,)).fetchone()
+                new_status = "OFFLINE" if (current and current["status"] == "ONLINE") else "ONLINE"
+                conn.execute("UPDATE dependencies SET status = ?, last_check = ? WHERE name = ?", (new_status, now, dep_name))
+
+            log_event(
+                "DEPENDENCY_TOGGLED",
+                f"Dependency '{dep_name}' status toggled to '{new_status}'.",
+                rationale="R-10: Degrading is honest. Platform serves cached values marked STALE when dependency is offline.",
+                subject=dep_name
+            )
+            self._send_json({"dependency": dep_name, "status": new_status})
+
+        elif path == "/rate-limit/configure":
+            rate = str(body_json.get("rate", 5))
+            with get_db() as conn:
+                conn.execute("INSERT INTO platform_config (key, value) VALUES ('drain_rate_limit', ?) ON CONFLICT(key) DO UPDATE SET value = ?", (rate, rate))
+
+            log_event(
+                "RATE_LIMIT_UPDATED",
+                f"Backpressure queue drain rate updated to {rate} jobs/sec.",
+                rationale="R-11: Recovery rate control prevents downstream service saturation.",
+                subject="rate_limit"
+            )
+            self._send_json({"status": "UPDATED", "drain_rate_limit": rate})
 
         else:
             self._send_json({"error": "Endpoint not found"}, 404)
@@ -184,7 +322,7 @@ class NexusHandler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     start_worker_pool()
-    print("[*] NEXUS Platform initialized with 5 Workers and Automatic Reaper.")
+    print("[*] NEXUS Platform Engine v1.0 initialized.")
     print("[*] Dashboard available locally at: http://127.0.0.1:8000/")
     
     server = HTTPServer(("127.0.0.1", 8000), NexusHandler)

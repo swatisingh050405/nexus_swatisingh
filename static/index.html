@@ -3,114 +3,247 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>NEXUS · Operator View</title>
+  <title>NEXUS · Resilient Platform Engine</title>
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
 </head>
 <body>
 
-  <div class="topbar">
-    <div class="brand"><span class="mark">◆</span> NEXUS <span style="color:var(--muted); font-weight:500;">operator</span></div>
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark">◆</span> NEXUS <span class="brand-sub">platform engine</span>
+    </div>
     <nav class="nav">
       <a href="#queue">Queue</a>
       <a href="#workers">Workers</a>
-      <a href="#jobs">Jobs</a>
+      <a href="#cache-consistency">Cache &amp; Drift</a>
+      <a href="#dependencies">Dependencies</a>
       <a href="#timeline">Timeline</a>
-      <a href="#controls">Break it</a>
+      <a href="#introspection">Introspection</a>
+      <a href="#controls">Chaos Panel</a>
     </nav>
-    <div class="release-tag">release <b id="val-release">—</b></div>
-  </div>
+    <div class="release-tag">Release <b id="val-release">—</b></div>
+  </header>
 
+  <!-- 90-Second Operator Triage Banner (R-12) -->
   <div class="banner ok" id="banner">
-    <div class="dot"></div>
+    <div class="banner-icon">
+      <div class="dot"></div>
+    </div>
     <div class="banner-body">
-      <div class="banner-headline" id="banner-headline">Checking system state…</div>
-      <div class="banner-sub" id="banner-sub"></div>
+      <div class="banner-headline" id="banner-headline">Initializing NEXUS Engine…</div>
+      <div class="banner-sub" id="banner-sub">Polling real-time state engine</div>
+      <div class="banner-meta" id="banner-meta"></div>
     </div>
     <div class="banner-since" id="banner-since"></div>
   </div>
 
+  <!-- Toast Notification Bar for Actions -->
+  <div id="toast" class="toast hidden"></div>
+
   <main>
+    <!-- Queue Strip & Backpressure Rate Limit (R-01, R-02, R-11) -->
     <section id="queue">
       <div class="section-head">
-        <div><div class="eyebrow">Queue</div><div class="section-title">Work moving through the platform</div></div>
-        <div class="section-note">Updates every second</div>
+        <div>
+          <div class="eyebrow">Work Engine · R-01, R-02, R-11</div>
+          <div class="section-title">Durable Queue &amp; Backpressure Recovery</div>
+        </div>
+        <div class="section-note" id="rate-limit-note">Drain Rate Limit: <b id="val-drain-rate">5</b> jobs/sec</div>
       </div>
       <div class="panel strip">
-        <div class="strip-item"><div class="strip-label">Accepted</div><div class="strip-value" id="val-total">–</div></div>
-        <div class="strip-item"><div class="strip-label">Waiting</div><div class="strip-value pending" id="val-pending">–</div></div>
-        <div class="strip-item"><div class="strip-label">In progress</div><div class="strip-value processing" id="val-processing">–</div></div>
-        <div class="strip-item"><div class="strip-label">Done</div><div class="strip-value completed" id="val-completed">–</div></div>
-        <div class="strip-item"><div class="strip-label">Failed / DLQ</div><div class="strip-value failed" id="val-failed">–</div></div>
+        <div class="strip-item">
+          <div class="strip-label">Accepted Jobs</div>
+          <div class="strip-value" id="val-total">–</div>
+        </div>
+        <div class="strip-item">
+          <div class="strip-label">Pending / Waiting</div>
+          <div class="strip-value pending" id="val-pending">–</div>
+        </div>
+        <div class="strip-item">
+          <div class="strip-label">In Progress</div>
+          <div class="strip-value processing" id="val-processing">–</div>
+        </div>
+        <div class="strip-item">
+          <div class="strip-label">Completed</div>
+          <div class="strip-value completed" id="val-completed">–</div>
+        </div>
+        <div class="strip-item">
+          <div class="strip-label">Failed / DLQ</div>
+          <div class="strip-value failed" id="val-failed">–</div>
+        </div>
       </div>
     </section>
 
+    <!-- Workers Fleet (R-04) -->
     <section id="workers">
       <div class="section-head">
-        <div><div class="eyebrow">Workers</div><div class="section-title">What's running, restarting, or taken out of service</div></div>
+        <div>
+          <div class="eyebrow">Worker Fleet · R-04</div>
+          <div class="section-title">Worker Restart Budgets &amp; Crash Limits</div>
+        </div>
+        <div class="section-note">Max 3 crashes before transitioning to DISABLED</div>
       </div>
       <div id="worker-area"></div>
     </section>
 
+    <!-- Cache TTL & Consistency Drift (R-08, R-09) -->
+    <section id="cache-consistency">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">Data Integrity · R-08, R-09</div>
+          <div class="section-title">Cache TTL &amp; Store Drift Detection</div>
+        </div>
+        <div class="section-note">Audits cache age and detects uncoordinated secondary drift</div>
+      </div>
+      <div class="grid-2col">
+        <div class="panel card-panel">
+          <h3>Cached Facts Store <span class="req-tag">R-09</span></h3>
+          <p class="panel-desc">Values carry age metadata and expire past stated TTL (10s).</p>
+          <div id="cache-area"></div>
+        </div>
+        <div class="panel card-panel">
+          <h3>Secondary Store Audit <span class="req-tag">R-08</span></h3>
+          <p class="panel-desc">Reports disagreements between primary DB and secondary caches.</p>
+          <div id="consistency-area"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Dependency Degradation (R-10) -->
+    <section id="dependencies">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">Resilience · R-10</div>
+          <div class="section-title">Honest Dependency Degradation</div>
+        </div>
+        <div class="section-note">Platform explicitly marks stale fallback when dependency is offline</div>
+      </div>
+      <div class="panel card-panel" id="dependency-area"></div>
+    </section>
+
+    <!-- Recent Jobs Table -->
     <section id="jobs">
       <div class="section-head">
-        <div><div class="eyebrow">Jobs</div><div class="section-title">Most recent work items</div></div>
+        <div>
+          <div class="eyebrow">Work Items</div>
+          <div class="section-title">Recent Job Executions</div>
+        </div>
       </div>
       <div class="panel table-scroll" id="job-area"></div>
     </section>
 
+    <!-- Causal Order Timeline (R-05, R-07, R-13) -->
     <section id="timeline">
       <div class="section-head">
-        <div><div class="eyebrow">Timeline</div><div class="section-title">What happened, in order — for root-cause first</div></div>
+        <div>
+          <div class="eyebrow">Diagnostic Event Store · R-05, R-07, R-13</div>
+          <div class="section-title">Causal Sequence Event Timeline</div>
+        </div>
+        <div class="section-note">Monotonic Sequence IDs (#seq) separate causal order from wall-clock time</div>
       </div>
       <div class="panel timeline" id="event-area"></div>
     </section>
 
+    <!-- System Introspection (R-14) -->
+    <section id="introspection">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">Introspection API · R-14</div>
+          <div class="section-title">Current Platform Beliefs &amp; Stated Limits</div>
+        </div>
+      </div>
+      <div class="panel card-panel" id="introspection-area"></div>
+    </section>
+
+    <!-- Interactive Chaos Control Panel (R-15) -->
     <section id="controls">
       <div class="section-head">
-        <div><div class="eyebrow">Break it on purpose</div><div class="section-title">Trigger the failures this platform claims to handle</div></div>
+        <div>
+          <div class="eyebrow">Interactive Chaos Control · R-15</div>
+          <div class="section-title">Trigger Platform Failures on Demand</div>
+        </div>
+        <div class="section-note">Demonstrate how NEXUS handles real-world failures</div>
       </div>
       <div class="control-groups">
+
+        <!-- Normal Operations -->
         <div class="panel control-group">
-          <h3>Send work</h3>
-          <p>Push a normal job into the queue and watch it move through.</p>
+          <h3>1. Normal Operations</h3>
+          <p>Push standard jobs into the WAL queue and watch workers execute.</p>
           <div class="control-row">
-            <button class="btn" onclick="sendJob('PROCESS_INVOICE')">Process invoice</button>
-            <button class="btn" onclick="sendJob('SEND_NOTIFICATION')">Send notification</button>
-            <button class="btn" onclick="sendJob('GENERATE_REPORT')">Generate report (slow)</button>
-            <button class="btn" onclick="sendJob('PURGE_LOGS')">Purge logs</button>
+            <button class="btn" onclick="sendJob('PROCESS_INVOICE')">Process Invoice</button>
+            <button class="btn" onclick="sendJob('SEND_NOTIFICATION')">Send Notification</button>
+            <button class="btn" onclick="sendJob('GENERATE_REPORT')">Generate Report (Slow)</button>
+            <button class="btn" onclick="sendJob('PURGE_LOGS')">Purge Logs</button>
           </div>
         </div>
 
+        <!-- Backpressure & Rate Limit (R-11) -->
         <div class="panel control-group">
-          <h3>Duplicate &amp; poison work</h3>
-          <p>Same job id sent twice, and a job crafted to fail every time.</p>
+          <h3>2. Backpressure Recovery <span class="req-tag">R-11</span></h3>
+          <p>Flood queue with 30 items &amp; throttle drain speed to protect downstream services.</p>
           <div class="control-row">
-            <button class="btn btn-warn" onclick="sendDuplicate()">Send duplicate job <span class="req-tag">R-03</span></button>
-            <button class="btn btn-crit" onclick="sendPoisonPill()">Send poison pill</button>
+            <button class="btn btn-warn" onclick="floodQueue(30)">Flood Queue (+30 Jobs)</button>
+            <button class="btn" onclick="setRateLimit(2)">Set Rate Limit (2/s)</button>
+            <button class="btn" onclick="setRateLimit(10)">Set Rate Limit (10/s)</button>
           </div>
         </div>
 
+        <!-- Deduplication & Poison Payload (R-03, R-04) -->
         <div class="panel control-group">
-          <h3>Worker failure</h3>
-          <p>Crash a worker and watch the restart budget respond.</p>
+          <h3>3. Deduplication &amp; Poison <span class="req-tag">R-03, R-04</span></h3>
+          <p>Test idempotency suppression &amp; exponential retry backoff on poison payload.</p>
           <div class="control-row">
-            <button class="btn btn-crit" onclick="triggerCrash('worker-invoice-1')">Crash a worker <span class="req-tag">R-04</span></button>
+            <button class="btn btn-warn" onclick="sendDuplicate()">Send Duplicate Job <span class="req-tag">R-03</span></button>
+            <button class="btn btn-crit" onclick="sendPoisonPill()">Send Poison Pill <span class="req-tag">R-04</span></button>
           </div>
         </div>
 
+        <!-- Worker Crash & Restart Ceiling (R-04) -->
         <div class="panel control-group">
-          <h3>Releases</h3>
-          <p>Ship a flawed version, then take it back in one action.</p>
-          <div class="control-row">
-            <button class="btn btn-warn" onclick="deployBadRelease()">Deploy flawed release <span class="req-tag">R-06</span></button>
-            <button class="btn btn-crit" onclick="triggerRollback()">Roll back now <span class="req-tag">R-06</span></button>
+          <h3>4. Worker Crash Ceiling <span class="req-tag">R-04</span></h3>
+          <p>Crash worker to exhaust restart budget (3 crashes -> DISABLED).</p>
+          <div class="control-select-row">
+            <select id="crash-worker-select" class="select-input">
+              <option value="worker-invoice-1">worker-invoice-1</option>
+              <option value="worker-notify-1">worker-notify-1</option>
+              <option value="worker-report-1">worker-report-1</option>
+              <option value="worker-inventory-1">worker-inventory-1</option>
+              <option value="worker-general-1">worker-general-1</option>
+            </select>
+            <button class="btn btn-crit" onclick="triggerSelectedCrash()">Crash Selected Worker</button>
           </div>
         </div>
+
+        <!-- Releases & 1-Action Rollback (R-06, R-07) -->
+        <div class="panel control-group">
+          <h3>5. Safe Releases &amp; Rollback <span class="req-tag">R-06, R-07</span></h3>
+          <p>Deploy flawed version, link to effects, then undo in 1 action.</p>
+          <div class="control-row">
+            <button class="btn btn-warn" onclick="deployBadRelease()">Deploy Flawed Release (v2.0.0)</button>
+            <button class="btn btn-crit" onclick="triggerRollback()">Roll Back Now <span class="req-tag">R-06</span></button>
+          </div>
+        </div>
+
+        <!-- Cache Drift & Dependency Outage (R-08, R-09, R-10) -->
+        <div class="panel control-group">
+          <h3>6. Cache Drift &amp; Dependencies <span class="req-tag">R-08, R-09, R-10</span></h3>
+          <p>Inject cache drift or simulate dependency outage to see honest degradation.</p>
+          <div class="control-row">
+            <button class="btn btn-warn" onclick="injectCacheDrift()">Inject Cache Drift <span class="req-tag">R-08</span></button>
+            <button class="btn btn-crit" onclick="toggleDependency()">Toggle Dependency Outage <span class="req-tag">R-10</span></button>
+          </div>
+        </div>
+
       </div>
     </section>
   </main>
 
-  <footer>NEXUS operator view · refreshes automatically, nothing to reload</footer>
+  <footer>NEXUS Resilient Platform Engine · Automatic Real-Time Polling (1s)</footer>
 
   <script src="/static/app.js"></script>
 </body>

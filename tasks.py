@@ -1,7 +1,7 @@
 import json
 import os
 import time
-from database import utc_now_str
+from database import get_db, utc_now_str
 
 
 def execute_process_invoice(payload: dict) -> str:
@@ -37,9 +37,36 @@ def execute_generate_report(payload: dict) -> str:
 def execute_sync_inventory(payload: dict) -> str:
     sku = payload.get("sku", "ITEM-01")
     qty = payload.get("qty", 10)
+    update_cache_only = payload.get("update_cache_only", False)
+
     if qty < 0:
         raise ValueError(f"Poison pill: Negative inventory {qty} for SKU {sku}")
-    return f"Inventory synchronized: {sku} (+{qty} units)"
+
+    with get_db() as conn:
+        now = utc_now_str()
+        if update_cache_only:
+            # Bad release simulation: cache is updated, primary database stock left unchanged
+            conn.execute("""
+                UPDATE cached_facts 
+                SET value = CAST(CAST(value AS INTEGER) + ? AS TEXT), created_at = ?
+                WHERE key = 'inventory_stock_count'
+            """, (qty, now))
+            return f"Inventory cache-only updated: {sku} (+{qty} units, DRIFT CREATED)"
+        else:
+            # Normal synchronized update: both primary store and cache updated together
+            conn.execute("""
+                UPDATE cached_facts 
+                SET value = CAST(CAST(value AS INTEGER) + ? AS TEXT), created_at = ?, is_stale = 0
+                WHERE key = 'inventory_stock_count'
+            """, (qty, now))
+            conn.execute("""
+                UPDATE consistency_audits 
+                SET primary_val = CAST(CAST(primary_val AS INTEGER) + ? AS TEXT),
+                    cache_val = CAST(CAST(primary_val AS INTEGER) + ? AS TEXT),
+                    status = 'AGREED', detected_at = ?
+                WHERE fact_name = 'inventory_stock_count'
+            """, (qty, qty, now))
+            return f"Inventory synchronized: {sku} (+{qty} units across store and cache)"
 
 
 def execute_purge_logs(payload: dict) -> str:
